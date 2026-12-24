@@ -1,0 +1,34 @@
+# Everything that changes from one client to the next.
+# Restart the program after editing this file.
+
+[client]
+name = "Your Company"
+tagline = "Client dashboard"
+logo = "branding/logo.svg"     # svg, png, jpg or webp
+utc_offset = "+00:00"          # time zone for dates, like "+05:30"
+
+[colors]
+primary = "#2563eb"            # buttons, links and charts
+sidebar = "#101828"
+
+[server]
+address = "127.0.0.1:8080"     # this computer only
+data_file = "data/app.redb"
+secure_cookies = false         # set to true when served over HTTPS
+site = ""                      # the public address, like "https://example.com"
+websites = []                  # sites that may show a chat inside their pages, like ["https://example.com"]
+
+[apps]
+bots = true                    # assistants that answer questions from your documents
+
+[bots]
+allow_private_addresses = false # true lets websites and tools inside your network be used
+keep_days = 90                 # conversations are deleted so long after the last question
+
+[ai]
+model = "claude-opus-5-6"      # the key goes in the environment variable ANTHROPIC_API_KEY
+effort = "medium"              # how long it thinks: low, medium, high, xhigh or max
+base_url = ""                  # another server that understands the same requests, with its key in AI_KEY
+price_in = 4.0                 # US dollars per million tokens, to show what a task costs
+price_cached = 0.2
+price_out = 20.0
