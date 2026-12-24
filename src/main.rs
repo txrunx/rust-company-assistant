@@ -12,8 +12,10 @@ mod error;
 mod input;
 mod jobs;
 mod markdown;
+mod packed;
 mod passages;
 mod public_web;
+mod robots;
 #[cfg(test)]
 mod tests;
 mod shelf;

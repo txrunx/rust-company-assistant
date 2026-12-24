@@ -1,17 +1,14 @@
 //! Reads the words of files: PDF, Word, PowerPoint, Excel, web pages and plain text.
 
 use crate::markdown::title_and_text;
+use crate::packed::{book, cell, entry, unpack, MOST_CELLS};
 use crate::web::decode;
-use calamine::{open_workbook_auto_from_rs, Data, Reader as _};
+use calamine::Reader as _;
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use std::io::{Cursor, Read};
-use zip::ZipArchive;
 
 /// What the file input of a form accepts.
 pub const FILES: &str = ".pdf,.docx,.pptx,.xlsx,.xls,.ods,.csv,.html,.htm,.txt,.md";
-const MOST_UNPACKED: u64 = 100_000_000;
-const MOST_CELLS: usize = 1_000_000;
 
 /// A page, a slide, a sheet, or everything when a file has no such parts.
 #[derive(Debug, PartialEq)]
@@ -60,19 +57,6 @@ fn html(bytes: &[u8]) -> Parts {
     let base = reqwest::Url::parse("https://example.com/").map_err(|e| e.to_string())?;
     let (title, text) = title_and_text(&document, &base);
     Ok(vec![Part { place: String::new(), text: format!("{title}\n\n{text}") }])
-}
-
-fn unpack(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>, String> {
-    ZipArchive::new(Cursor::new(bytes)).map_err(|_| "This file is damaged, or it has a password".into())
-}
-
-fn entry(zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<String, String> {
-    let file = zip.by_name(name).map_err(|_| "This file has no text where it should be")?;
-    let mut out = String::new();
-    // The size a file claims can be a lie.
-    let size = file.take(MOST_UNPACKED).read_to_string(&mut out).map_err(|_| "This file is damaged")?;
-    if size as u64 == MOST_UNPACKED { return Err("This file is too large".into()) }
-    Ok(out)
 }
 
 /// The text of Word and PowerPoint: paragraphs as lines, headings with #, and tables with |.
@@ -130,23 +114,9 @@ fn pptx(bytes: &[u8]) -> Parts {
     slides.into_iter().map(|n| Ok(Part { place: format!("slide {n}"), text: office(&entry(&mut zip, &format!("ppt/slides/slide{n}.xml"))?)? })).collect()
 }
 
-fn cell(cell: &Data) -> String {
-    match cell {
-        Data::DateTime(time) if !time.is_duration() => {
-            let (year, month, day, hour, minute, ..) = time.to_ymd_hms_milli();
-            if time.as_f64() < 1.0 { format!("{hour:02}:{minute:02}") } else { format!("{year:04}-{month:02}-{day:02}") }
-        }
-        other => other.to_string().split_whitespace().collect::<Vec<_>>().join(" "),
-    }
-}
-
 /// Each row says what its columns are called, so it can be understood without the rest.
 fn sheets(bytes: &[u8]) -> Parts {
-    if let Ok(mut zip) = unpack(bytes) {
-        let size = (0..zip.len()).filter_map(|i| zip.by_index_raw(i).ok().map(|f| f.size())).fold(0, u64::saturating_add);
-        if size > MOST_UNPACKED { return Err("This file is too large".into()) }
-    }
-    let mut book = open_workbook_auto_from_rs(Cursor::new(bytes)).map_err(|_| "This Excel file can't be opened. It may be damaged or have a password")?;
+    let mut book = book(bytes)?;
     let mut parts = Vec::new();
     for name in book.sheet_names() {
         let Ok(range) = book.worksheet_range(&name) else { continue };
@@ -175,7 +145,7 @@ mod tests {
     use std::io::Write;
 
     fn packed(files: &[(&str, &str)]) -> Vec<u8> {
-        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for (name, text) in files {
             zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
             zip.write_all(text.as_bytes()).unwrap();
