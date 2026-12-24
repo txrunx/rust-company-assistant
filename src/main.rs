@@ -1,3 +1,4 @@
+mod addresses;
 mod ai;
 mod alerts;
 mod apps;

@@ -2,7 +2,7 @@
 
 use crate::website::{is_block, is_never_text, one_line, shown_text};
 use ego_tree::iter::Edge;
-use reqwest::Url;
+use url::Url;
 use scraper::{node::Element, ElementRef, Html, Node, Selector};
 
 const MAX_TEXT: usize = 200_000;

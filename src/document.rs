@@ -54,7 +54,7 @@ fn text(bytes: &[u8]) -> Parts {
 
 fn html(bytes: &[u8]) -> Parts {
     let document = crate::website::parse(&decode(bytes, "", true))?;
-    let base = reqwest::Url::parse("https://example.com/").map_err(|e| e.to_string())?;
+    let base = url::Url::parse("https://example.com/").map_err(|e| e.to_string())?;
     let (title, text) = title_and_text(&document, &base);
     Ok(vec![Part { place: String::new(), text: format!("{title}\n\n{text}") }])
 }

@@ -11,7 +11,7 @@ use maud::{html, Markup};
 fn with_links(m: &Message) -> Markup {
     let mut last = 0;
     html! {
-        @for range in crate::cited::addresses(&m.text).into_iter().filter(|r| m.links.contains(&m.text[r.clone()].to_owned())) {
+        @for range in crate::addresses::addresses(&m.text).into_iter().filter(|r| m.links.contains(&m.text[r.clone()].to_owned())) {
             (m.text[last..range.start]) a href=(m.text[range.clone()]) target="_blank" rel="noopener noreferrer" { (m.text[range.clone()]) }
             @let _ = last = range.end;
         }

@@ -1,7 +1,7 @@
 //! What reading whole websites needs: their lists of pages, addresses and links.
 
 use ego_tree::iter::Edge;
-use reqwest::Url;
+use url::Url;
 use scraper::{node::Element, ElementRef, Html, Node, Selector};
 
 /// Real pages stay far below this; deeper ones are made to waste time.
