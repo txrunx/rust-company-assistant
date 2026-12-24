@@ -11,7 +11,7 @@ use maud::{html, Markup};
 fn with_links(m: &Message) -> Markup {
     let mut last = 0;
     html! {
-        @for range in talk::addresses(&m.text).into_iter().filter(|r| m.links.contains(&m.text[r.clone()].to_owned())) {
+        @for range in crate::cited::addresses(&m.text).into_iter().filter(|r| m.links.contains(&m.text[r.clone()].to_owned())) {
             (m.text[last..range.start]) a href=(m.text[range.clone()]) target="_blank" rel="noopener noreferrer" { (m.text[range.clone()]) }
             @let _ = last = range.end;
         }
@@ -28,12 +28,7 @@ pub fn log(app: &App, bot: &Bot, talk: Option<&Talk>, messages: &[Message], here
         @for m in messages {
             @if m.from == Author::Visitor { p class="mine" { (m.text) } } @else {
                 p { (with_links(m)) }
-                @if !m.sources.is_empty() { details class="sources" { summary { @if m.sources.len() == 1 { "1 source" } @else { (m.sources.len()) " sources" } }
-                    ol { @for s in &m.sources { li {
-                        @if s.url.is_empty() { b { (s.name) } } @else { a href=(s.url) target="_blank" rel="noopener noreferrer" { (s.name) } } @if !s.place.is_empty() { ", " (s.place) }
-                        div class="muted small quote" { (s.text) }
-                    } } }
-                } }
+                (crate::shelf_pages::sources(&m.sources))
                 @if for_team && !m.steps.is_empty() { p class="note" { (m.steps.join(". ")) "." } }
                 @if m.failed {} @else if let Some(helpful) = m.helpful { p class="by" { (if helpful { "Helpful" } else { "Not helpful" }) } }
                 @else if !for_team { form method="post" action={ (here) "/vote" } class="by votes" { input type="hidden" name="id" value=(m.id); "Did this help? " button class="link" name="helpful" value="true" { "Yes" } " " button class="link" name="helpful" value="false" { "No" } } }

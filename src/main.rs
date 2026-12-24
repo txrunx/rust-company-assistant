@@ -2,6 +2,7 @@ mod ai;
 mod alerts;
 mod apps;
 mod auth;
+mod cited;
 mod clock;
 mod config;
 mod date;
@@ -15,6 +16,8 @@ mod passages;
 mod public_web;
 #[cfg(test)]
 mod tests;
+mod shelf;
+mod shelf_pages;
 mod ui;
 mod web;
 mod website;

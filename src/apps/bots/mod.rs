@@ -1,6 +1,5 @@
 //! Assistants that answer questions from a company's own documents.
 
-mod learn;
 mod pages;
 mod public;
 mod talk;
@@ -8,7 +7,6 @@ mod talk;
 mod tests;
 mod tools;
 
-pub use learn::run_learner;
 pub use pages::MENU;
 
 use crate::ai::Ai;
@@ -19,14 +17,14 @@ use crate::db::{require, Reader, Writer};
 use crate::error::{AppError, Result};
 use crate::input::{check_url, required, text};
 use crate::jobs::Jobs;
-use crate::public_web::{literal_is_private, public_builder, public_client};
-use crate::web::{builder, open_client};
+use crate::public_web::{literal_is_private, public_builder};
+use crate::shelf::{self, Doc, Kind, Passage, Shelf};
+use crate::web::builder;
 use crate::{alerts, now_ms, App};
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use learn::{Doc, Kind, Passage};
 use redb::{ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -37,7 +35,6 @@ use talk::{Author, Message, Talk};
 use tools::Tool;
 
 const BOTS: &str = "bots";
-const DOCS: &str = "bots_docs";
 const TALKS: &str = "bots_talks";
 const MISSING: &str = "bots_missing";
 const TOOLS: &str = "bots_tools";
@@ -49,24 +46,19 @@ const TOKENS: TableDefinition<&str, u64> = TableDefinition::new("bots_tokens");
 type Rows = TableDefinition<'static, (u64, u64), &'static [u8]>;
 /// (conversation, message) -> JSON
 const MESSAGES: Rows = TableDefinition::new("bots_messages");
-/// (assistant, document, number) -> JSON
-const PASSAGES: TableDefinition<(u64, u64, u32), &[u8]> = TableDefinition::new("bots_passages");
+const PASSAGES: shelf::Rows = TableDefinition::new("bots_passages");
 
 const DAY: u64 = 86_400_000;
 const LONGEST: usize = 2000;
-/// Files that are sent at once.
-const MOST_SENT: usize = 60 * 1024 * 1024;
 /// More new conversations than this in one hour is not real people.
 const MOST_PER_HOUR: u32 = 200;
 
 pub struct Engine {
     ai: Ai,
-    /// Reads websites.
-    reader: reqwest::Client,
+    shelf: Arc<Shelf>,
     /// For tools. It never follows to other addresses, since those would get the secret too.
     caller: reqwest::Client,
     answers: Arc<Jobs>,
-    lessons: Arc<Jobs>,
     /// The current hour and how many conversations began in it.
     started: Mutex<(u64, u32)>,
 }
@@ -75,7 +67,7 @@ impl Engine {
     pub fn new(config: &Config) -> std::result::Result<Self, String> {
         let is_open = config.bots.allow_private_addresses;
         let caller = if is_open { builder() } else { public_builder() }.redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())?;
-        Ok(Self { ai: Ai::new(&config.ai), reader: if is_open { open_client() } else { public_client() }?, caller, answers: Jobs::new(6), lessons: Jobs::new(2), started: Mutex::default() })
+        Ok(Self { ai: Ai::new(&config.ai), shelf: Shelf::new("bots_docs", PASSAGES, is_open)?, caller, answers: Jobs::new(6), started: Mutex::default() })
     }
 }
 
@@ -193,10 +185,9 @@ fn remove(app: &App, id: u64) -> Result<()> {
     app.db.write(|w| {
         let bot: Bot = require(w.get(BOTS, id)?, "Assistant")?;
         for talk in w.list::<Talk>(TALKS)?.iter().filter(|t| t.bot == id) { talk::erase(w, talk)?; }
-        for doc in w.list::<Doc>(DOCS)?.iter().filter(|d| d.bot == id) { w.delete(DOCS, doc.id)?; }
+        app.apps.bots.shelf.clear(w, id)?;
         for one in w.list::<Missing>(MISSING)?.iter().filter(|m| m.bot == id) { w.delete(MISSING, one.id)?; }
         for tool in w.list::<Tool>(TOOLS)?.iter().filter(|t| t.bot == id) { w.delete(TOOLS, tool.id)?; }
-        w.0.open_table(PASSAGES)?.retain_in((id, 0, 0)..(id + 1, 0, 0), |_, _| false)?;
         let mut codes = w.0.open_table(CODES)?;
         codes.remove(bot.code.as_str())?;
         if let Some(key) = &bot.key { codes.remove(key.as_str())?; }
@@ -223,7 +214,7 @@ fn new_key(app: &App, id: u64) -> Result<String> {
 fn answer_missing(app: &App, id: u64, answer: &str) -> Result<u64> {
     let answer = required(answer, "The answer", 8000)?;
     let one: Missing = app.db.read(|r| require(r.get(MISSING, id)?, "Question"))?;
-    learn::add_text(app, one.bot, &one.question.chars().take(100).collect::<String>(), &format!("{}\n{answer}", one.question))?;
+    app.apps.bots.shelf.add_text(app, one.bot, &one.question.chars().take(100).collect::<String>(), &format!("{}\n{answer}", one.question))?;
     app.db.write(|w| w.delete(MISSING, id))?;
     Ok(one.bot)
 }
@@ -235,6 +226,11 @@ pub fn forget_old(app: &App) -> Result<()> {
         for talk in w.list::<Talk>(TALKS)?.iter().filter(|t| t.updated < before) { talk::erase(w, talk)?; }
         Ok(())
     })
+}
+
+pub async fn run_learner(app: App) {
+    if let Err(e) = talk::after_restart(&app) { eprintln!("assistants could not be tidied: {}", e.message); }
+    app.apps.bots.shelf.clone().run(app).await;
 }
 
 // ---- API ----
@@ -254,7 +250,7 @@ async fn show(State(app): State<App>, user: User, Path(id): Path<u64>) -> Result
     let bot = load(&app, id)?;
     app.db.read(|r| Ok(Json(json!({
         "settings": bot.settings, "code": bot.code, "uses": uses(&app, r, id)?,
-        "documents": r.list::<Doc>(DOCS)?.into_iter().filter(|d| d.bot == id).collect::<Vec<_>>(),
+        "documents": app.apps.bots.shelf.docs(r, id)?,
         "missing": r.list::<Missing>(MISSING)?.into_iter().filter(|m| m.bot == id).collect::<Vec<_>>(),
         "talks": r.list::<Talk>(TALKS)?.into_iter().filter(|t| t.bot == id).map(|t| json!({ "id": t.id, "first": t.first, "updated": t.updated, "contact": t.contact })).collect::<Vec<_>>(),
     }))))
@@ -277,12 +273,12 @@ struct NewText { name: String, text: String }
 async fn new_text(State(app): State<App>, user: User, Path(id): Path<u64>, Json(new): Json<NewText>) -> Result<Json<Doc>> {
     user.need(Role::Editor)?;
     load(&app, id)?;
-    learn::add_text(&app, id, &new.name, &new.text).map(Json)
+    app.apps.bots.shelf.add_text(&app, id, &new.name, &new.text).map(Json)
 }
 
 async fn delete_doc(State(app): State<App>, user: User, Path((id, doc)): Path<(u64, u64)>) -> Result<Json<Value>> {
     user.need(Role::Editor)?;
-    learn::remove(&app, id, doc)?;
+    app.apps.bots.shelf.remove(&app, id, doc)?;
     Ok(Json(json!({ "deleted": doc })))
 }
 
@@ -308,6 +304,6 @@ pub fn routes() -> Router<App> {
         .route("/api/bots/{id}/documents/{doc}", axum::routing::delete(delete_doc))
         .route("/api/ask", post(ask))
         .merge(pages::routes())
-        .layer(DefaultBodyLimit::max(MOST_SENT))
+        .layer(DefaultBodyLimit::max(crate::shelf_pages::MOST_SENT))
         .merge(public::routes())
 }

@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::clock::time;
-use crate::ui::{badge, checkbox, confirm, error_text, field, heading, select, site as address_of, textarea, Page, PageResult, Visitor};
-use axum::extract::multipart::MultipartError;
+use crate::shelf_pages::{forms, passages, table, take_files, Wrong};
+use crate::ui::{badge, checkbox, confirm, error_text, field, heading, site as address_of, textarea, Page, PageResult, Visitor};
 use axum::extract::Multipart;
 use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -14,7 +14,6 @@ pub const MENU: (&str, &str, Role) = ("/bots", "Assistants", Role::Viewer);
 
 fn page(title: &str, refresh: bool) -> Page<'_> { Page { title, current: MENU.0, refresh_secs: refresh.then_some(3) } }
 fn go(to: impl AsRef<str>) -> Response { Redirect::to(to.as_ref()).into_response() }
-fn count(n: usize, one: &str, many: &str) -> String { if n == 1 { format!("1 {one}") } else { format!("{n} {many}") } }
 
 async fn list_page(State(app): State<App>, Visitor(user): Visitor) -> PageResult {
     let is_editor = user.need(Role::Editor).is_ok();
@@ -124,25 +123,9 @@ fn show(app: &App, user: &User, bot: &Bot, tab: &str, refresh: bool, body: Marku
     }))
 }
 
-fn doc_table(app: &App, id: u64, docs: &[Doc]) -> Markup {
-    html! { div class="card scroll" { table {
-        thead { tr { th { "Document" } th { "State" } th class="num" { "Pages" } th class="num" { "Passages" } th { "Read" } th {} } }
-        tbody { @for d in docs { tr {
-            td { a href={ "/bots/" (id) "/documents/" (d.id) } { (d.name) } p class="muted small" { @match d.kind { Kind::File => "File", Kind::Text => "Text", Kind::Website => { "Website, read again every week" } } } @if !d.problem.is_empty() { p class="error" { (d.problem) } } }
-            td { @if d.is_reading { (badge("retry", "…", "Reading")) } @else if d.passages == 0 { (badge("down", "✕", "Not read")) } @else if !d.problem.is_empty() { (badge("retry", "!", "Old version")) } @else { (badge("up", "✓", "Known")) } }
-            td class="num" { @if d.pages > 0 { (d.pages) } @else { "–" } } td class="num" { (d.passages) }
-            td { @if d.read > 0 { (time(&app.config, d.read)) } @else { "–" } }
-            td { form method="post" action={ "/bots/" (id) "/documents/" (d.id) } class="row" { @if d.kind == Kind::Website && !d.is_reading { button class="link" name="what" value="again" { "Read again" } } button class="link" name="what" value="delete" { "Remove" } } }
-        } } }
-    } } }
-}
-
-/// `(which form, what was typed, message)`
-type Wrong<'a> = (&'a str, &'a str, &'a str);
-
 fn bot_view(app: &App, user: &User, id: u64, wrong: Wrong) -> Result<Markup> {
     let bot = load(app, id)?;
-    let docs: Vec<Doc> = app.db.read(|r| r.list::<Doc>(DOCS))?.into_iter().filter(|d| d.bot == id).collect();
+    let docs: Vec<Doc> = app.db.read(|r| app.apps.bots.shelf.docs(r, id))?;
     let is_editor = user.need(Role::Editor).is_ok();
     let error = |form: &str| error_text(if wrong.0 == form { wrong.2 } else { "" });
     let typed = |form: &str| if wrong.0 == form { wrong.1 } else { "" };
@@ -153,20 +136,8 @@ fn bot_view(app: &App, user: &User, id: u64, wrong: Wrong) -> Result<Markup> {
             (error("try")) button class="btn primary" { "Ask" }
         }
         @if is_editor {
-            @if docs.is_empty() { div class="card empty" { h2 { "It doesn't know anything yet" } p class="muted" { "Add a file, your website or a text." } } } @else { (doc_table(app, id, &docs)) }
-            div class="pair" {
-                form method="post" action={ (here) "/files" } enctype="multipart/form-data" class="card" { h2 { "Add files" }
-                    label { "Files" span class="muted small" { "PDF, Word, PowerPoint, Excel, web pages or text. A file with the same name replaces the old one." } input type="file" name="files" multiple required accept=(crate::document::FILES); }
-                    (error("files")) button class="btn" { "Add" } }
-                form method="post" action={ (here) "/website" } class="card" { h2 { "Add a website" }
-                    (field("Address", "url", typed("website")))
-                    (select("How much", "pages", &[("20", "Up to 20 pages"), ("1", "Only this page"), ("100", "Up to 100 pages")], "20"))
-                    (error("website")) button class="btn" { "Read it" } }
-            }
-            form method="post" action={ (here) "/text" } class="card" { h2 { "Add a text" }
-                (field("Name", "name", "").hint("Like \"Opening hours\"."))
-                (textarea("Text", "text", typed("text"), "What it should know, in your own words."))
-                (error("text")) button class="btn" { "Add" } }
+            @if docs.is_empty() { div class="card empty" { h2 { "It doesn't know anything yet" } p class="muted" { "Add a file, your website or a text." } } } @else { (table(app, &here, &docs, true)) }
+            (forms(&here, wrong))
         }
     })
 }
@@ -187,23 +158,9 @@ async fn try_form(State(app): State<App>, Visitor(user): Visitor, Path(id): Path
     match begun { Ok(talk) => Ok(go(format!("/ask/{}/{}", bot.code, talk.token))), Err(e) => done(&app, &user, id, "try", &form.text, Err(e)) }
 }
 
-fn upload_error(e: MultipartError) -> AppError {
-    if e.status() == StatusCode::PAYLOAD_TOO_LARGE { AppError::invalid(format!("Together the files are larger than {} MB. Add fewer at once", MOST_SENT / 1024 / 1024)) } else { AppError::invalid("The upload was interrupted. Please try again") }
-}
-
-async fn files_form(State(app): State<App>, Visitor(user): Visitor, Path(id): Path<u64>, mut form: Multipart) -> PageResult<Response> {
+async fn files_form(State(app): State<App>, Visitor(user): Visitor, Path(id): Path<u64>, form: Multipart) -> PageResult<Response> {
     user.need(Role::Editor)?;
-    let read = async {
-        let mut n = 0;
-        while let Some(part) = form.next_field().await.map_err(upload_error)? {
-            let name = part.file_name().unwrap_or("").to_owned();
-            let bytes = part.bytes().await.map_err(upload_error)?;
-            if name.is_empty() || bytes.is_empty() { continue }
-            learn::add_file(&app, id, &name, bytes.to_vec())?;
-            n += 1;
-        }
-        if n == 0 { Err(AppError::invalid("Choose at least one file")) } else { Ok(()) }
-    }.await;
+    let read = take_files(&app, &app.apps.bots.shelf, id, form).await;
     done(&app, &user, id, "files", "", read)
 }
 
@@ -212,26 +169,23 @@ struct WebsiteForm { url: String, pages: u32 }
 
 async fn website_form(State(app): State<App>, Visitor(user): Visitor, Path(id): Path<u64>, Form(form): Form<WebsiteForm>) -> PageResult<Response> {
     user.need(Role::Editor)?;
-    let read = learn::add_website(&app, id, &form.url, form.pages).map(|_| ());
+    let read = app.apps.bots.shelf.add_website(&app, id, &form.url, form.pages).map(|_| ());
     done(&app, &user, id, "website", &form.url, read)
 }
 
 async fn text_form(State(app): State<App>, Visitor(user): Visitor, Path(id): Path<u64>, Form(form): Form<NewText>) -> PageResult<Response> {
     user.need(Role::Editor)?;
-    let added = learn::add_text(&app, id, &form.name, &form.text).map(|_| ());
+    let added = app.apps.bots.shelf.add_text(&app, id, &form.name, &form.text).map(|_| ());
     done(&app, &user, id, "text", &form.text, added)
 }
 
-fn doc_of(app: &App, id: u64, doc: u64) -> Result<Doc> { app.db.read(|r| require(r.get::<Doc>(DOCS, doc)?.filter(|d| d.bot == id), "Document")) }
+fn doc_of(app: &App, id: u64, doc: u64) -> Result<Doc> { app.db.read(|r| app.apps.bots.shelf.doc(r, id, doc)) }
 
 async fn doc_page(State(app): State<App>, Visitor(user): Visitor, Path((id, doc)): Path<(u64, u64)>) -> PageResult {
     user.need(Role::Editor)?;
     let (bot, doc) = (load(&app, id)?, doc_of(&app, id, doc)?);
-    let all = app.db.read(|r| learn::text_of(r, &doc))?;
-    Ok(show(&app, &user, &bot, "", doc.is_reading, html! { div class="card" { h2 { (doc.name) }
-        p class="muted small" { (count(all.len(), "passage", "passages")) ", as the assistant reads them." @if all.len() > 200 { " The first 200 are shown." } }
-        @for p in all.iter().take(200) { article class="post-card" { p class="muted small" { @if p.url.is_empty() { (p.place) } @else { a href=(p.url) rel="noreferrer" { (p.name) } } } p class="page-text" { (p.text) } } }
-    } })?)
+    let all = app.db.read(|r| app.apps.bots.shelf.text_of(r, &doc))?;
+    Ok(show(&app, &user, &bot, "", doc.is_reading, passages(&doc, &all))?)
 }
 
 #[derive(Deserialize)]
@@ -239,7 +193,7 @@ struct DocForm { what: String }
 
 async fn doc_form(State(app): State<App>, Visitor(user): Visitor, Path((id, doc)): Path<(u64, u64)>, Form(form): Form<DocForm>) -> PageResult<Response> {
     user.need(Role::Editor)?;
-    if form.what == "again" { let doc = doc_of(&app, id, doc)?; if doc.kind == Kind::Website { learn::begin(&app, doc); } } else { learn::remove(&app, id, doc)?; }
+    if form.what == "again" { let doc = doc_of(&app, id, doc)?; if doc.kind == Kind::Website { app.apps.bots.shelf.begin(&app, doc); } } else { app.apps.bots.shelf.remove(&app, id, doc)?; }
     Ok(go(format!("/bots/{id}")))
 }
 

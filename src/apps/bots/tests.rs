@@ -225,21 +225,21 @@ async fn editors_cannot_change_tools() {
 #[tokio::test]
 async fn a_website_is_read_with_its_pages() {
     let t = with(vec![], json!({})).await;
-    learn::add_website(&t.s.app, 1, &shop().await, 20).unwrap();
+    t.s.app.apps.bots.shelf.add_website(&t.s.app, 1, &shop().await, 20).unwrap();
     assert_eq!(t.read_all().await["documents"][1]["pages"], 2);
 }
 
 #[tokio::test]
 async fn one_page_can_be_enough() {
     let t = with(vec![], json!({})).await;
-    learn::add_website(&t.s.app, 1, &shop().await, 1).unwrap();
+    t.s.app.apps.bots.shelf.add_website(&t.s.app, 1, &shop().await, 1).unwrap();
     assert_eq!(t.read_all().await["documents"][1]["pages"], 1);
 }
 
 #[tokio::test]
 async fn pages_that_programs_may_not_read_are_refused() {
     let t = with(vec![], json!({})).await;
-    learn::add_website(&t.s.app, 1, &format!("{}/secret", shop().await), 1).unwrap();
+    t.s.app.apps.bots.shelf.add_website(&t.s.app, 1, &format!("{}/secret", shop().await), 1).unwrap();
     assert!(t.read_all().await["documents"][1]["problem"].as_str().unwrap().contains("robots.txt"));
 }
 
@@ -248,25 +248,25 @@ async fn private_addresses_are_refused() {
     let s = server().await;
     s.setup().await;
     save(&s.app, None, Settings { name: "A".into(), most_per_day: 1, most_per_month: 1.0, ..Settings::default() }).unwrap();
-    assert!(learn::add_website(&s.app, 1, "http://127.0.0.1/", 1).is_err());
+    assert!(s.app.apps.bots.shelf.add_website(&s.app, 1, "http://127.0.0.1/", 1).is_err());
 }
 
 #[tokio::test]
 async fn a_file_with_the_same_name_replaces_the_old_one() {
     let t = with(vec![], json!({})).await;
     for text in ["Old rules", "New rules"] {
-        learn::add_file(&t.s.app, 1, "rules.txt", text.into()).unwrap();
+        t.s.app.apps.bots.shelf.add_file(&t.s.app, 1, "rules.txt", text.into()).unwrap();
         t.read_all().await;
     }
-    let doc: Doc = t.s.app.db.read(|r| r.list::<Doc>(DOCS)).unwrap().pop().unwrap();
-    assert_eq!(t.s.app.db.read(|r| learn::text_of(r, &doc)).unwrap()[0].text, "New rules");
+    let doc: Doc = t.s.app.db.read(|r| t.s.app.apps.bots.shelf.docs(r, 1)).unwrap().pop().unwrap();
+    assert_eq!(t.s.app.db.read(|r| t.s.app.apps.bots.shelf.text_of(r, &doc)).unwrap()[0].text, "New rules");
 }
 
 #[tokio::test]
 async fn a_bad_file_keeps_what_was_known() {
     let t = with(vec![], json!({})).await;
     for text in ["Old rules", "  "] {
-        learn::add_file(&t.s.app, 1, "rules.txt", text.into()).unwrap();
+        t.s.app.apps.bots.shelf.add_file(&t.s.app, 1, "rules.txt", text.into()).unwrap();
         t.read_all().await;
     }
     assert_eq!(t.show().await["documents"][1]["passages"], 1);
@@ -276,14 +276,14 @@ async fn a_bad_file_keeps_what_was_known() {
 async fn removed_documents_are_forgotten() {
     let t = with(vec![], json!({})).await;
     t.s.call(&t.admin, Method::DELETE, "/api/bots/1/documents/1", Value::Null).await;
-    assert!(learn::find(&t.s.app, 1, "repair", 5).await.unwrap().is_empty());
+    assert!(t.s.app.apps.bots.shelf.find(&t.s.app, 1, "repair", 5).await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn assistants_do_not_know_what_others_know() {
     let t = with(vec![], json!({})).await;
     t.s.call(&t.admin, Method::POST, "/api/bots", json!({ "name": "Other" })).await;
-    assert!(learn::find(&t.s.app, 2, "repair", 5).await.unwrap().is_empty());
+    assert!(t.s.app.apps.bots.shelf.find(&t.s.app, 2, "repair", 5).await.unwrap().is_empty());
 }
 
 // ---- Visitors ----
